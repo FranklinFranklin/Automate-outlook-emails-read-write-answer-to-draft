@@ -1,0 +1,377 @@
+{
+  "name": "Outlook - Read Emails & Write AI Reply Drafts (Google Gemini)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger-1",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-mailbox",
+              "name": "mailboxEmail",
+              "value": "support@yourcompany.com",
+              "type": "string"
+            },
+            {
+              "id": "cfg-company",
+              "name": "companyName",
+              "value": "Your Company",
+              "type": "string"
+            },
+            {
+              "id": "cfg-category",
+              "name": "aiCategoryTag",
+              "value": "AI Draft",
+              "type": "string"
+            },
+            {
+              "id": "cfg-language",
+              "name": "replyLanguage",
+              "value": "English",
+              "type": "string"
+            },
+            {
+              "id": "cfg-signature",
+              "name": "replySignature",
+              "value": "Best regards,\nYour Company Support Team",
+              "type": "string"
+            },
+            {
+              "id": "cfg-max",
+              "name": "maxEmailsPerRun",
+              "value": 10,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "workflow-config-2",
+      "name": "Workflow Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://graph.microsoft.com/v1.0/users/{{ ($json.mailboxEmail || '').trim() }}/mailFolders/Inbox/messages?$filter=isRead%20eq%20false&$top={{ $json.maxEmailsPerRun || 10 }}&$select=id,subject,body,from,sender,receivedDateTime,conversationId,categories,isDraft",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "options": {}
+      },
+      "id": "graph-get-mails-3",
+      "name": "Fetch Unread Emails (Graph)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        540,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "=https://graph.microsoft.com/v1.0/users/{{ ($('Workflow Config').first().json.mailboxEmail || '').trim() }}/mailFolders/Drafts/messages?$top=50&$select=conversationId",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "options": {}
+      },
+      "id": "graph-get-drafts-4",
+      "name": "Fetch Existing Drafts (Graph)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const cfg = $('Workflow Config').first()?.json || {};\nconst mailboxEmail = (cfg.mailboxEmail || '').trim();\nconst companyName = (cfg.companyName || 'Our Team').trim();\nconst aiCategoryTag = (cfg.aiCategoryTag || 'AI Draft').trim();\nconst replyLanguage = (cfg.replyLanguage || 'English').trim();\nconst replySignature = (cfg.replySignature || 'Best regards').trim();\n\nconst inboxResponse = $('Fetch Unread Emails (Graph)').first()?.json || {};\nconst draftsResponse = $input.first()?.json || {};\n\nconst messages = Array.isArray(inboxResponse.value) ? inboxResponse.value : [];\nconst drafts = Array.isArray(draftsResponse.value) ? draftsResponse.value : [];\nconst draftConvIds = new Set(drafts.map((d) => d.conversationId).filter(Boolean));\n\nconst output = [];\n\nfor (const msg of messages) {\n  if (msg.isDraft) continue;\n  if (msg.conversationId && draftConvIds.has(msg.conversationId)) continue;\n\n  const cats = Array.isArray(msg.categories) ? msg.categories : [];\n  if (cats.includes(aiCategoryTag)) continue;\n\n  const fromAddress = (msg.from?.emailAddress?.address || msg.sender?.emailAddress?.address || '').trim();\n  const fromName = (msg.from?.emailAddress?.name || msg.sender?.emailAddress?.name || '').trim();\n  const lower = fromAddress.toLowerCase();\n\n  if (!lower) continue;\n  if (mailboxEmail && lower === mailboxEmail.toLowerCase()) continue;\n  if (lower.includes('noreply') || lower.includes('no-reply') || lower.includes('donotreply')) continue;\n  if (lower.includes('mailer-daemon') || lower.includes('postmaster@')) continue;\n\n  const rawContent = msg.body?.content || '';\n  const isPlain = (msg.body?.contentType || '').toLowerCase() === 'text';\n  const plainText = isPlain\n    ? rawContent.trim()\n    : rawContent\n        .replace(/<style[^>]*>[\\s\\S]*?<\\/style>/gi, '')\n        .replace(/<script[^>]*>[\\s\\S]*?<\\/script>/gi, '')\n        .replace(/<br\\s*\\/?>/gi, '\\n')\n        .replace(/<\\/(p|div|li|tr|h[1-6])>/gi, '\\n')\n        .replace(/<[^>]+>/g, ' ')\n        .replace(/&nbsp;/gi, ' ')\n        .replace(/&amp;/gi, '&')\n        .replace(/&lt;/gi, '<')\n        .replace(/&gt;/gi, '>')\n        .replace(/&quot;/gi, '\"')\n        .replace(/&#39;/gi, \"'\")\n        .replace(/[ \\t]+\\n/g, '\\n')\n        .replace(/\\n{3,}/g, '\\n\\n')\n        .trim();\n\n  output.push({\n    json: {\n      mailboxEmail,\n      companyName,\n      aiCategoryTag,\n      replyLanguage,\n      replySignature,\n      messageId: msg.id,\n      existingCategories: cats,\n      fromAddress,\n      fromName,\n      subject: msg.subject || '(No subject)',\n      plainText: plainText.slice(0, 6000)\n    }\n  });\n}\n\nreturn output;"
+      },
+      "id": "filter-clean-5",
+      "name": "Filter & Clean Emails",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "loop-items-6",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "models/gemini-2.5-flash",
+          "mode": "list",
+          "cachedResultName": "models/gemini-2.5-flash"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=You are a friendly, helpful, and professional customer support assistant for {{ $json.companyName }} ({{ $json.mailboxEmail }}).\nWrite a clear, polite draft email reply in {{ $json.replyLanguage }} for the incoming email below.\n\nRules:\n- Address the sender by name if available; otherwise use a polite greeting.\n- Do not invent pricing, schedules, or facts that are not stated; acknowledge receipt or ask a focused follow-up question when information is missing.\n- Output ONLY the email body text (no subject line).\n- Sign off with:\n{{ $json.replySignature }}\n\nSender: {{ $json.fromName }} <{{ $json.fromAddress }}>\nSubject: {{ $json.subject }}\n\nMessage:\n{{ $json.plainText }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "gemini-draft-7",
+      "name": "Generate Draft Reply (Google Gemini)",
+      "type": "@n8n/n8n-nodes-langchain.googleGemini",
+      "typeVersion": 1,
+      "position": [
+        1440,
+        360
+      ],
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const geminiJson = $input.first()?.json || {};\nconst mail = $('Loop Over Items').first()?.json || {};\n\nconst escapeHtml = (str) => String(str)\n  .replace(/&/g, '&amp;')\n  .replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;');\n\nconst rawReply = (geminiJson.content?.parts?.[0]?.text || geminiJson.text || geminiJson.output || '').trim();\nconst htmlReply = escapeHtml(rawReply).replace(/\\r?\\n/g, '<br>\\n');\nconst tag = mail.aiCategoryTag || 'AI Draft';\nconst existingCategories = Array.isArray(mail.existingCategories) ? mail.existingCategories : [];\nconst updatedCategories = existingCategories.includes(tag)\n  ? existingCategories\n  : [...existingCategories, tag];\n\nreturn [\n  {\n    json: {\n      mailboxEmail: mail.mailboxEmail,\n      messageId: mail.messageId,\n      replyPayload: {\n        message: {\n          body: {\n            contentType: 'HTML',\n            content: htmlReply\n          }\n        }\n      },\n      categoryPayload: {\n        categories: updatedCategories\n      }\n    }\n  }\n];"
+      },
+      "id": "prepare-payload-8",
+      "name": "Build Reply Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.microsoft.com/v1.0/users/{{ $json.mailboxEmail }}/messages/{{ $json.messageId }}/createReply",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.replyPayload) }}",
+        "options": {}
+      },
+      "id": "graph-create-reply-9",
+      "name": "Create Reply Draft (Graph)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1920,
+        360
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://graph.microsoft.com/v1.0/users/{{ $('Build Reply Payload').first().json.mailboxEmail }}/messages/{{ $('Build Reply Payload').first().json.messageId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "oAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Build Reply Payload').first().json.categoryPayload) }}",
+        "options": {}
+      },
+      "id": "graph-label-mail-10",
+      "name": "Tag Email as Processed (Graph)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        360
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "amount": 1,
+        "unit": "seconds"
+      },
+      "id": "wait-between-mails-11",
+      "name": "Rate Limit Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2380,
+        360
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Workflow Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Workflow Config": {
+      "main": [
+        [
+          {
+            "node": "Fetch Unread Emails (Graph)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Unread Emails (Graph)": {
+      "main": [
+        [
+          {
+            "node": "Fetch Existing Drafts (Graph)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Existing Drafts (Graph)": {
+      "main": [
+        [
+          {
+            "node": "Filter & Clean Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter & Clean Emails": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Generate Draft Reply (Google Gemini)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Draft Reply (Google Gemini)": {
+      "main": [
+        [
+          {
+            "node": "Build Reply Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Reply Payload": {
+      "main": [
+        [
+          {
+            "node": "Create Reply Draft (Graph)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Reply Draft (Graph)": {
+      "main": [
+        [
+          {
+            "node": "Tag Email as Processed (Graph)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag Email as Processed (Graph)": {
+      "main": [
+        [
+          {
+            "node": "Rate Limit Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rate Limit Wait": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
